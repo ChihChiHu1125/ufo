@@ -61,9 +61,10 @@ class ObsRadianceRTTOVCPPParameters : public ObsOperatorParametersBase {
   /// Mutually exclusive with IRClouds (a single RttovSafe instance loads one hydrotable file).
   oops::OptionalParameter<std::vector<std::string>> MWClouds{"MWClouds", this};
 
-  /// Cloud species to pass to RTTOV's IR/VIS OPAC(liquid)/Baum(ice) full-layer scattering
-  /// scheme, e.g. [Water, Ice]. RTTOV's OPAC/Baum scheme has no rain/snow/graupel categories,
-  /// so only "Water" and "Ice" are supported here. Omit (or leave empty) for clear-sky.
+  /// Cloud species to pass to RTTOV's IR/VIS liquid (OPAC/CLW Deff) and ice (Baum/Baran)
+  /// full-layer scattering scheme, e.g. [Water, Ice]. RTTOV's IR/VIS hydrotable has no
+  /// rain/snow/graupel categories, so only "Water" and "Ice" are supported here; snow/graupel
+  /// can be folded into "Ice" via IceCloudComponents. Omit (or leave empty) for clear-sky.
   /// Mutually exclusive with MWClouds.
   oops::OptionalParameter<std::vector<std::string>> IRClouds{"IRClouds", this};
 
@@ -93,6 +94,31 @@ class ObsRadianceRTTOVCPPParameters : public ObsOperatorParametersBase {
   /// by diameter. Only used if IRClouds is non-empty; defaults to false (RTTOV's internal
   /// parameterization), matching the operator's original all-sky behaviour.
   oops::Parameter<bool> UseModelEffectiveRadius{"UseModelEffectiveRadius", true, this};
+
+  /// Ice optical property scheme for the IRClouds "Ice" species: "baum" (default; Baum et al.
+  /// 2011 database, hydrotable index ice_baum_index, interpolated by effective diameter) or
+  /// "baran" (Baran et al. 2014 / Vidot et al. 2015; parameterised in RTTOV's code from ice
+  /// water content and temperature, hydro index nhydro+1, not stored in the hydrotable, and
+  /// does NOT use an effective diameter). With "baran", UseModelEffectiveRadius is ignored for
+  /// "Ice" only (a warning is issued if it is true); "Water" still uses the model effective
+  /// radius when LiquidCloudType is "clwde". Only used if "Ice" is in IRClouds.
+  oops::Parameter<std::string> IceScheme{"IceScheme", "baum", this};
+
+  /// Baran parameterisation version (RTTOV opts%scatt%baran_ice_version): "baran2014" or
+  /// "baran2018" (default; RTTOV v14 Users' Guide recommends 2018 over 2014). Only used if
+  /// IceScheme is "baran".
+  oops::Parameter<std::string> BaranIceVersion{"BaranIceVersion", "baran2018", this};
+
+  /// Model hydrometeors summed into the single RTTOV IR/VIS ice cloud content for the IRClouds
+  /// "Ice" species: a non-empty subset of {Ice, Snow, Graupel} (cloud ice, snow, graupel mixing
+  /// ratios wrt moist air). Default [Ice] (cloud ice only). E.g. [Ice, Snow, Graupel] follows
+  /// Okamoto (2017, QJRMS). In the TL/AD the ice-cloud Jacobian is applied identically to every
+  /// listed component (exact adjoint of the sum). With IceScheme "baum" and
+  /// UseModelEffectiveRadius true, the ice Deff still comes from the model cloud-ice effective
+  /// radius only (a warning is issued if Snow/Graupel are included). Only used if "Ice" is in
+  /// IRClouds; the "linear obs operator" IRClouds entry "Ice" expands to the same components.
+  oops::Parameter<std::vector<std::string>> IceCloudComponents{
+      "IceCloudComponents", std::vector<std::string>{"Ice"}, this};
 
   /// Which thermal (IR) multiple-scattering solver RTTOV uses when MWClouds or IRClouds is
   /// non-empty: "dom" (Discrete Ordinates, most general-purpose), "chou" (Chou-scaling, a

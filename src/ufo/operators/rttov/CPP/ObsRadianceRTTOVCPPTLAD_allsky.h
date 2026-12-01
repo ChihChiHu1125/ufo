@@ -18,6 +18,7 @@
 #include "oops/util/ObjectCounter.h"
 #include "ufo/LinearObsOperatorBase.h"
 #include "ufo/operators/rttov/CPP/ObsRadianceRTTOVCPPParameters_allsky.h"
+#include "ufo/operators/rttov/CPP/v14/rttovcpp_interface_allsky.h"
 
 #include "rttov/wrapper/RttovSafe.h"
 
@@ -71,6 +72,7 @@ class ObsRadianceRTTOVCPPTLAD : public LinearObsOperatorBase,
   std::vector<std::string> trajIRCloudSpecies_;
   std::string              trajLiquidCloudType_;
   bool                     trajUseModelEffectiveRadius_ = false;
+  RttovCppIceCloudConfig   trajIceConfig_;  // IceScheme/BaranIceVersion/IceCloudComponents
   std::string              trajThermalSolver_ = "delta_edd";
   std::string              trajOverlapParam_ = "auto_select";
   std::string              hydrotablePath_;
@@ -80,6 +82,12 @@ class ObsRadianceRTTOVCPPTLAD : public LinearObsOperatorBase,
   std::vector<std::string> linearAbsorbers_;
   std::vector<std::string> linearMWClouds_;
   std::vector<std::string> linearIRClouds_;
+
+// Collects the RTTOV item ids and, for each one, the GeoVaLs increments it maps to. Most items
+// map to a single GeoVaLs; the IR "Ice" item maps to every IceCloudComponents GeoVaLs (its
+// TL increment is their sum and its adjoint is copied to each of them).
+  void activeLinearItems(std::vector<rttov::itemIdType> & items,
+                         std::vector<std::vector<std::string>> & geovalsNames) const;
 
 // Declare a RttovSafe object for one single sensor
   mutable rttov::RttovSafe  aRttov_ = rttov::RttovSafe();

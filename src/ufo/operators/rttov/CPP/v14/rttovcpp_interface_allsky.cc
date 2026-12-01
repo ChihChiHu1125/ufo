@@ -78,7 +78,65 @@ const RttovCppItemSpec& rttovcppFindSpec(const std::string& yamlName) {
                              yamlName + "'");
 }
 
-std::vector<RttovCppItemSpec> rttovcppIRCloudSpecs(const std::string& liquidCloudType) {
+void rttovcppValidateIceCloudConfig(const RttovCppIceCloudConfig & iceConfig) {
+  if (iceConfig.scheme != "baum" && iceConfig.scheme != "baran") {
+    throw eckit::BadParameter("ObsRadianceRTTOVCPP: IceScheme must be one of baum/baran, got '" +
+                               iceConfig.scheme + "'");
+  }
+  if (iceConfig.baranVersion != "baran2014" && iceConfig.baranVersion != "baran2018") {
+    throw eckit::BadParameter("ObsRadianceRTTOVCPP: BaranIceVersion must be one of "
+                               "baran2014/baran2018, got '" + iceConfig.baranVersion + "'");
+  }
+  if (iceConfig.components.empty()) {
+    throw eckit::BadParameter("ObsRadianceRTTOVCPP: IceCloudComponents must not be empty "
+                               "(use a subset of [Ice, Snow, Graupel])");
+  }
+  for (std::size_t i = 0; i < iceConfig.components.size(); ++i) {
+    const std::string & name = iceConfig.components[i];
+    if (name != "Ice" && name != "Snow" && name != "Graupel") {
+      throw eckit::BadParameter("ObsRadianceRTTOVCPP: IceCloudComponents entries must be one of "
+                                 "Ice/Snow/Graupel, got '" + name + "'");
+    }
+    if (std::find(iceConfig.components.begin(), iceConfig.components.begin() + i, name) !=
+        iceConfig.components.begin() + i) {
+      throw eckit::BadParameter("ObsRadianceRTTOVCPP: duplicate IceCloudComponents entry '" +
+                                 name + "'");
+    }
+  }
+}
+
+std::vector<std::string> rttovcppIceCloudComponentGeovalsNames(
+    const RttovCppIceCloudConfig & iceConfig) {
+  // Same "wrt moist air" convention as rttovcppMWCloudSpecs(), so the components share one
+  // denominator and can be summed directly into a single RTTOV ice cloud content (kg/kg).
+  std::vector<std::string> names;
+  for (const std::string & name : iceConfig.components) {
+    if (name == "Ice")          names.push_back("cloud_ice_mixing_ratio_wrt_moist_air");
+    else if (name == "Snow")    names.push_back("snow_water_mixing_ratio_wrt_moist_air");
+    else if (name == "Graupel") names.push_back("graupel_mixing_ratio_wrt_moist_air");
+    else throw eckit::BadParameter("ObsRadianceRTTOVCPP: IceCloudComponents entries must be one "
+                                    "of Ice/Snow/Graupel, got '" + name + "'");
+  }
+  return names;
+}
+
+std::vector<std::string> rttovcppIRCloudInputGeovalsNames(
+    const std::string & yamlName, const std::string & liquidCloudType,
+    const RttovCppIceCloudConfig & iceConfig) {
+  if (yamlName == "Ice") return rttovcppIceCloudComponentGeovalsNames(iceConfig);
+  return {rttovcppFindIRCloudSpec(yamlName, liquidCloudType, iceConfig.scheme).geovalsName};
+}
+
+bool rttovcppIRCloudUsesModelDeff(const std::string & yamlName,
+                                  const bool useModelEffectiveRadius,
+                                  const RttovCppIceCloudConfig & iceConfig) {
+  if (!useModelEffectiveRadius) return false;
+  if (yamlName == "Ice") return iceConfig.scheme == "baum";  // Baran has no Deff input
+  return true;
+}
+
+std::vector<RttovCppItemSpec> rttovcppIRCloudSpecs(const std::string& liquidCloudType,
+                                                   const std::string& iceScheme) {
   rttov::itemIdType waterItem;
   if (liquidCloudType == "stco")       waterItem = rttov::STCO;
   else if (liquidCloudType == "stma")  waterItem = rttov::STMA;
@@ -91,17 +149,28 @@ std::vector<RttovCppItemSpec> rttovcppIRCloudSpecs(const std::string& liquidClou
   else if (liquidCloudType == "clwde") waterItem = rttov::CLWD;
   else throw eckit::BadParameter("ObsRadianceRTTOVCPP: LiquidCloudType must be one of "
                                   "stco/stma/cucc/cucp/cuma/clwde, got '" + liquidCloudType + "'");
+  // "baum": Baum et al. (2011) database, hydrotable index ice_baum_index (indexed by Deff).
+  // "baran": Baran scheme, parameterised in RTTOV's code from IWC and T; hydro index
+  // nhydro+1 (rttov::BARAN), not stored in the hydrotable (RTTOV v14 Users' Guide, sec. 8.4).
+  rttov::itemIdType iceItem;
+  if (iceScheme == "baum")       iceItem = rttov::BAUM;
+  else if (iceScheme == "baran") iceItem = rttov::BARAN;
+  else throw eckit::BadParameter("ObsRadianceRTTOVCPP: IceScheme must be one of baum/baran, "
+                                  "got '" + iceScheme + "'");
   // geovalsName here is "wrt moist air" (dry air + water vapor only, no condensate); see the
-  // comment in rttovcppMWCloudSpecs() above.
+  // comment in rttovcppMWCloudSpecs() above. For "Ice" this is the cloud-ice name even when
+  // IceCloudComponents also sums snow/graupel (see rttovcppIRCloudInputGeovalsNames()); it is
+  // then only used as the label of the ice-cloud Jacobian diagnostic.
   return {
     {"Water", "cloud_liquid_water_mixing_ratio_wrt_moist_air", waterItem},
-    {"Ice",   "cloud_ice_mixing_ratio_wrt_moist_air",          rttov::BAUM}
+    {"Ice",   "cloud_ice_mixing_ratio_wrt_moist_air",          iceItem}
   };
 }
 
 const RttovCppItemSpec rttovcppFindIRCloudSpec(const std::string& yamlName,
-                                                const std::string& liquidCloudType) {
-  for (const auto& spec : rttovcppIRCloudSpecs(liquidCloudType)) {
+                                                const std::string& liquidCloudType,
+                                                const std::string& iceScheme) {
+  for (const auto& spec : rttovcppIRCloudSpecs(liquidCloudType, iceScheme)) {
     if (spec.yamlName == yamlName) return spec;
   }
   throw eckit::BadParameter("ObsRadianceRTTOVCPP: unrecognized IRClouds entry '" +
@@ -146,7 +215,8 @@ int rttovcppOverlapParam(const std::string& name) {
 std::vector<RttovCppItemSpec> rttovcppActiveHydroSpecs(
     const std::vector<std::string> & mwCloudSpecies,
     const std::vector<std::string> & irCloudSpecies,
-    const std::string & liquidCloudType) {
+    const std::string & liquidCloudType,
+    const std::string & iceScheme) {
   std::vector<RttovCppItemSpec> specs;
   for (const RttovCppItemSpec & spec : rttovcppMWCloudSpecs()) {
     if (std::find(mwCloudSpecies.begin(), mwCloudSpecies.end(), spec.yamlName) !=
@@ -155,7 +225,7 @@ std::vector<RttovCppItemSpec> rttovcppActiveHydroSpecs(
     }
   }
   if (!irCloudSpecies.empty()) {
-    for (const RttovCppItemSpec & spec : rttovcppIRCloudSpecs(liquidCloudType)) {
+    for (const RttovCppItemSpec & spec : rttovcppIRCloudSpecs(liquidCloudType, iceScheme)) {
       if (std::find(irCloudSpecies.begin(), irCloudSpecies.end(), spec.yamlName) !=
           irCloudSpecies.end()) {
         specs.push_back(spec);
@@ -191,7 +261,11 @@ std::vector<RttovCppItemSpec> rttovcppActiveHydroSpecs(
 *            irCloudSpecies (stco/stma/cucc/cucp/cuma); unused if irCloudSpecies excludes Water
 * \param[in] useModelEffectiveRadius if true, read effective radius for irCloudSpecies from
 *            GeoVaLs (e.g. MPAS's own diagnosed particle size) instead of letting RTTOV's
-*            internal Martin/Ou-Liou-family parameterization compute it
+*            internal Martin/Ou-Liou-family parameterization compute it (for "Ice" only when
+*            iceConfig.scheme is "baum"; Baran does not use an effective diameter)
+* \param[in] iceConfig IR/VIS ice cloud settings: ice optical scheme (baum/baran), Baran
+*            version, and the model hydrometeors (Ice/Snow/Graupel) summed into the "Ice"
+*            cloud content; see RttovCppIceCloudConfig
 * \param[in] thermalSolver RTTOV thermal (IR) scattering solver: dom/chou/delta_edd; only
 *            used if mwCloudSpecies or irCloudSpecies is non-empty
 * \param[in] overlapParam RTTOV cloud overlap scheme: auto_select/max_random/2col_max/
@@ -214,6 +288,9 @@ std::vector<RttovCppItemSpec> rttovcppActiveHydroSpecs(
 * \date Jul 2026, added yaml-selectable ThermalSolver and OverlapParam (previously always
 *       RTTOV's internal defaults: delta_edd / auto_select)
 *
+* \date Nov 2026, added yaml-selectable IR ice scheme (IceScheme: baum/baran, BaranIceVersion)
+*       and IceCloudComponents (IR "Ice" cloud = sum of cloud ice and optionally snow/graupel)
+*
 */
 void rttovcpp_interface(const GeoVaLs & geovals, const ioda::ObsSpace & odb_,
                         rttov::RttovSafe & aRttov_, const std::string CoefFileName,
@@ -223,6 +300,7 @@ void rttovcpp_interface(const GeoVaLs & geovals, const ioda::ObsSpace & odb_,
                         const std::vector<std::string> & irCloudSpecies,
                         const std::string & liquidCloudType,
                         const bool useModelEffectiveRadius,
+                        const RttovCppIceCloudConfig & iceConfig,
                         const std::string & thermalSolver,
                         const std::string & overlapParam,
                         const std::string & hydrotablePath) {
@@ -270,6 +348,13 @@ void rttovcpp_interface(const GeoVaLs & geovals, const ioda::ObsSpace & odb_,
     aRttov_.setFileHydrotable(hydrotablePath);
     aRttov_.options.setThermalSolver(rttovcppThermalSolver(thermalSolver));
     aRttov_.options.setOverlapParam(rttovcppOverlapParam(overlapParam));
+  }
+  const bool doIRIce = doIRScatt &&
+      std::find(irCloudSpecies.begin(), irCloudSpecies.end(), "Ice") != irCloudSpecies.end();
+  if (doIRIce) rttovcppValidateIceCloudConfig(iceConfig);
+  if (doIRIce && iceConfig.scheme == "baran") {
+    aRttov_.options.setBaranIceVersion(iceConfig.baranVersion == "baran2014" ?
+                                       rttov::baran2014 : rttov::baran2018);
   }
 
   // 1.2 for Microwave Sensors
@@ -413,18 +498,30 @@ void rttovcpp_interface(const GeoVaLs & geovals, const ioda::ObsSpace & odb_,
       }
 
     // 3.1.6 Retrieve IR/VIS cloud species, if requested via "IRClouds: [Water, Ice]"
-    //    RTTOV's OPAC(liquid)/Baum(ice) scheme has no rain/snow/graupel categories, so only
-    //    Water and Ice are supported; either may be omitted (passed to RTTOV as zero).
+    //    RTTOV's IR/VIS hydrotable has no rain/snow/graupel categories, so only Water and Ice
+    //    are supported; either may be omitted (passed to RTTOV as zero). The "Ice" content is
+    //    the sum of the model hydrometeors listed in IceCloudComponents (default: cloud ice
+    //    only), passed to RTTOV as Baum or Baran ice depending on IceScheme.
       if (doIRScatt) {
         std::vector<double> zeros(nlevels, 0.0);
-        for (const RttovCppItemSpec & spec : rttovcppIRCloudSpecs(liquidCloudType)) {
+        for (const RttovCppItemSpec & spec :
+             rttovcppIRCloudSpecs(liquidCloudType, iceConfig.scheme)) {
           const bool requested = std::find(irCloudSpecies.begin(), irCloudSpecies.end(),
                                            spec.yamlName) != irCloudSpecies.end();
           std::vector<std::vector<double>> tmpvar3d_hydro;  // [nlevels][nprofiles]
           if (requested) {
+            // Sum of all input GeoVaLs for this species (a single one for "Water"; the
+            // IceCloudComponents for "Ice"), all mixing ratios wrt moist air (kg/kg).
+            const std::vector<std::string> inputNames =
+                rttovcppIRCloudInputGeovalsNames(spec.yamlName, liquidCloudType, iceConfig);
+            std::vector<double> levelSum(nprofiles, 0.0);
             for (std::size_t i = 0; i < nlevels; ++i) {
-               geovals.getAtLevel(tmpvar2d, oops::Variable{spec.geovalsName}, i);
-               tmpvar3d_hydro.push_back(tmpvar2d);
+               std::fill(levelSum.begin(), levelSum.end(), 0.0);
+               for (const std::string & inputName : inputNames) {
+                 geovals.getAtLevel(tmpvar2d, oops::Variable{inputName}, i);
+                 for (std::size_t p = 0; p < nprofiles; ++p) levelSum[p] += tmpvar2d[p];
+               }
+               tmpvar3d_hydro.push_back(levelSum);
             }
           }
           for (std::size_t i = 0; i < nprofiles; ++i) {
@@ -442,7 +539,8 @@ void rttovcpp_interface(const GeoVaLs & geovals, const ioda::ObsSpace & odb_,
                 else if (liquidCloudType == "cuma")  profiles[i].setCuma(tmpvar1d);
                 else if (liquidCloudType == "clwde") profiles[i].setClwd(tmpvar1d);
               } else if (spec.yamlName == "Ice") {
-                profiles[i].setBaum(tmpvar1d);
+                if (iceConfig.scheme == "baran") profiles[i].setBaran(tmpvar1d);
+                else                             profiles[i].setBaum(tmpvar1d);
               }
           }
 
@@ -450,8 +548,11 @@ void rttovcpp_interface(const GeoVaLs & geovals, const ioda::ObsSpace & odb_,
           // content (default), or use the model-diagnosed particle size (e.g. MPAS's own
           // re_cloud/re_ice, via GeoVaLs "effective_radius_of_..._particle") -- the same
           // quantity CRTM uses for its "Water"/"Ice" cloud types, for an apples-to-apples
-          // comparison between the two radiative transfer models.
-          if (requested && useModelEffectiveRadius) {
+          // comparison between the two radiative transfer models. Never for Baran ice, which
+          // has no effective-diameter input (RTTOV ignores hydro_deff for that type); "Water"
+          // keeps its own Deff independently (per-type hydro_deff in RTTOV v14).
+          if (requested &&
+              rttovcppIRCloudUsesModelDeff(spec.yamlName, useModelEffectiveRadius, iceConfig)) {
             const std::string reffGeovalsName = rttovcppIRCloudEffectiveRadiusGeovalsName(
                 spec.yamlName);
             std::vector<std::vector<double>> tmpvar3d_reff;  // [nlevels][nprofiles]
@@ -612,7 +713,8 @@ void rttovcpp_interface(const GeoVaLs & geovals, const ioda::ObsSpace & odb_,
   // MWClouds/IRClouds hydrometeor items actually populated on the profile (empty if doScatt
   // is false); their Jacobians are not otherwise covered by any NaN check, unlike T/Q.
   const std::vector<RttovCppItemSpec> activeHydroSpecs =
-      rttovcppActiveHydroSpecs(mwCloudSpecies, irCloudSpecies, liquidCloudType);
+      rttovcppActiveHydroSpecs(mwCloudSpecies, irCloudSpecies, liquidCloudType,
+                               iceConfig.scheme);
 
   int numNaN = 0;
   for (size_t p = 0; p < nprofiles; p++) {
@@ -687,6 +789,12 @@ void rttovcpp_interface(const GeoVaLs & geovals, const ioda::ObsSpace & odb_,
  *             mwCloudSpecies, mutually exclusive with it
  * \param[in]  liquidCloudType OPAC liquid-water-cloud regime (see rttovcpp_interface()); needed
  *             to resolve the correct RTTOV item for the "Water" entry of irCloudSpecies
+ * \param[in]  iceConfig IR/VIS ice cloud settings (see rttovcpp_interface()); its scheme
+ *             selects the RTTOV item (BAUM/BARAN) for the "Ice" entry of irCloudSpecies. The
+ *             "Ice" Jacobian keeps the name
+ *             brightness_temperature_jacobian_cloud_ice_mixing_ratio_wrt_moist_air even when
+ *             IceCloudComponents sums snow/graupel: it is then the Jacobian wrt the summed ice
+ *             cloud content, equal to the Jacobian wrt each listed component.
  *
  * \date Jul 2026, added brightness_temperature_jacobian_<geovalsName> diagnostics for
  *       MWClouds/IRClouds hydrometeor content
@@ -698,7 +806,8 @@ void rttovcpp_interface(const GeoVaLs & geovals, const ioda::ObsSpace & odb_,
                         std::size_t & nlevels,
                         const std::vector<std::string> & mwCloudSpecies,
                         const std::vector<std::string> & irCloudSpecies,
-                        const std::string & liquidCloudType) {
+                        const std::string & liquidCloudType,
+                        const RttovCppIceCloudConfig & iceConfig) {
     std::size_t nprofiles = geovals.nlocs();
     std::size_t nchannels = aRttov_.getNchannels();
     // handle ydiag
@@ -718,7 +827,8 @@ void rttovcpp_interface(const GeoVaLs & geovals, const ioda::ObsSpace & odb_,
     // Hydrometeor/cloud content Jacobians: one brightness_temperature_jacobian_<geovalsName>
     // entry for each species actually requested via MWClouds/IRClouds (mutually exclusive).
     const std::vector<RttovCppItemSpec> hydroJacobianSpecs =
-        rttovcppActiveHydroSpecs(mwCloudSpecies, irCloudSpecies, liquidCloudType);
+        rttovcppActiveHydroSpecs(mwCloudSpecies, irCloudSpecies, liquidCloudType,
+                                 iceConfig.scheme);
     for (const RttovCppItemSpec & spec : hydroJacobianSpecs) {
       ydiag_varnames_3d.push_back("brightness_temperature_jacobian_" + spec.geovalsName);
     }

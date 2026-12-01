@@ -60,17 +60,53 @@ const std::vector<RttovCppItemSpec>& rttovcppMWCloudSpecs();
 /// Looks up a spec by its yaml name in either table; throws eckit::BadParameter if not found.
 const RttovCppItemSpec& rttovcppFindSpec(const std::string& yamlName);
 
-/// The "Water"/"Ice" species of RTTOV's IR/VIS OPAC(liquid)/Baum(ice) full-layer scattering
-/// scheme. Unlike rttovcppMWCloudSpecs()/rttovcppAbsorberSpecs(), the item id for "Water"
-/// depends on which OPAC liquid-water-cloud regime is selected (yaml "LiquidCloudType"), so
-/// this cannot be a fixed table; it is rebuilt on each call (cheap: 2 entries).
-/// Throws eckit::BadParameter if liquidCloudType is not one of stco/stma/cucc/cucp/cuma/clwde.
-std::vector<RttovCppItemSpec> rttovcppIRCloudSpecs(const std::string& liquidCloudType);
+/// IR/VIS ice-cloud configuration (yaml IceScheme / BaranIceVersion / IceCloudComponents).
+/// Defaults reproduce the operator's original behaviour: Baum ice from cloud ice only.
+struct RttovCppIceCloudConfig {
+  std::string scheme = "baum";             // "baum" | "baran"
+  std::string baranVersion = "baran2018";  // "baran2014" | "baran2018" (Baran only)
+  std::vector<std::string> components{"Ice"};  // non-empty subset of {Ice, Snow, Graupel}
+};
 
-/// Looks up a spec by its yaml name ("Water" or "Ice") in rttovcppIRCloudSpecs(liquidCloudType);
-/// throws eckit::BadParameter if not found.
+/// Validates an RttovCppIceCloudConfig (scheme, Baran version, components: non-empty, no
+/// duplicates, each one of Ice/Snow/Graupel); throws eckit::BadParameter otherwise.
+void rttovcppValidateIceCloudConfig(const RttovCppIceCloudConfig & iceConfig);
+
+/// GeoVaLs names (mixing ratio wrt moist air) of the model hydrometeors summed into the IR/VIS
+/// "Ice" cloud content, one per entry of iceConfig.components, in the same order.
+std::vector<std::string> rttovcppIceCloudComponentGeovalsNames(
+    const RttovCppIceCloudConfig & iceConfig);
+
+/// GeoVaLs names actually read for an IRClouds species: for "Ice" the summed components
+/// (rttovcppIceCloudComponentGeovalsNames), for "Water" its single spec.geovalsName.
+std::vector<std::string> rttovcppIRCloudInputGeovalsNames(
+    const std::string & yamlName, const std::string & liquidCloudType,
+    const RttovCppIceCloudConfig & iceConfig);
+
+/// True if the model effective radius is passed to RTTOV for this IRClouds species:
+/// "Water" -> useModelEffectiveRadius; "Ice" -> useModelEffectiveRadius && scheme == "baum"
+/// (Baran does not use an effective diameter).
+bool rttovcppIRCloudUsesModelDeff(const std::string & yamlName,
+                                  const bool useModelEffectiveRadius,
+                                  const RttovCppIceCloudConfig & iceConfig);
+
+/// The "Water"/"Ice" species of RTTOV's IR/VIS liquid (OPAC/CLW Deff) and ice (Baum/Baran)
+/// full-layer scattering scheme. Unlike rttovcppMWCloudSpecs()/rttovcppAbsorberSpecs(), the
+/// item id for "Water" depends on which liquid-water-cloud regime is selected (yaml
+/// "LiquidCloudType") and the item id for "Ice" on the ice scheme (yaml "IceScheme": BAUM or
+/// BARAN), so this cannot be a fixed table; it is rebuilt on each call (cheap: 2 entries).
+/// The "Ice" geovalsName is always cloud_ice_mixing_ratio_wrt_moist_air (also used to name the
+/// ice-cloud Jacobian diagnostic), even when snow/graupel are summed in via IceCloudComponents.
+/// Throws eckit::BadParameter if liquidCloudType is not one of stco/stma/cucc/cucp/cuma/clwde
+/// or iceScheme is not baum/baran.
+std::vector<RttovCppItemSpec> rttovcppIRCloudSpecs(const std::string& liquidCloudType,
+                                                   const std::string& iceScheme = "baum");
+
+/// Looks up a spec by its yaml name ("Water" or "Ice") in
+/// rttovcppIRCloudSpecs(liquidCloudType, iceScheme); throws eckit::BadParameter if not found.
 const RttovCppItemSpec rttovcppFindIRCloudSpec(const std::string& yamlName,
-                                                const std::string& liquidCloudType);
+                                                const std::string& liquidCloudType,
+                                                const std::string& iceScheme = "baum");
 
 /// Maps an IRClouds yaml name ("Water"/"Ice") to the GeoVaLs holding its effective radius
 /// (e.g. MPAS's own diagnosed particle size), used only when UseModelEffectiveRadius is
@@ -87,6 +123,7 @@ void rttovcpp_interface(const GeoVaLs &, const ioda::ObsSpace & odb_,
                         const std::vector<std::string> & irCloudSpecies,
                         const std::string & liquidCloudType,
                         const bool useModelEffectiveRadius,
+                        const RttovCppIceCloudConfig & iceConfig,
                         const std::string & thermalSolver,
                         const std::string & overlapParam,
                         const std::string & hydrotablePath);
@@ -96,7 +133,8 @@ void rttovcpp_setYdiag(const GeoVaLs &, rttov::RttovSafe & aRttov_,
                       const std::vector<int> channels_, std::size_t & nlevels,
                       const std::vector<std::string> & mwCloudSpecies,
                       const std::vector<std::string> & irCloudSpecies,
-                      const std::string & liquidCloudType);
+                      const std::string & liquidCloudType,
+                      const RttovCppIceCloudConfig & iceConfig);
 
 // -----------------------------------------------------------------------------
 
