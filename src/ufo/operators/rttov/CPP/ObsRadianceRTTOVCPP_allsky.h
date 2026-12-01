@@ -18,6 +18,7 @@
 #include "oops/util/ObjectCounter.h"
 #include "ufo/ObsOperatorBase.h"
 #include "ufo/operators/rttov/CPP/ObsRadianceRTTOVCPPParameters_allsky.h"
+#include "ufo/operators/rttov/CPP/v14/rttovcpp_interface_allsky.h"
 
 #include "rttov/wrapper/RttovSafe.h"
 
@@ -66,6 +67,7 @@ class ObsRadianceRTTOVCPP : public ObsOperatorBase,
   std::vector<std::string> irCloudSpecies_;  // IR/VIS cloud species, subset of {"Water","Ice"}
   std::string              liquidCloudType_;  // OPAC regime for "Water" in irCloudSpecies_
   bool                     useModelEffectiveRadius_ = false;
+  RttovCppIceCloudConfig   iceConfig_;  // IceScheme/BaranIceVersion/IceCloudComponents
   std::string              thermalSolver_ = "delta_edd";
   std::string              overlapParam_ = "auto_select";
   std::string              hydrotablePath_;

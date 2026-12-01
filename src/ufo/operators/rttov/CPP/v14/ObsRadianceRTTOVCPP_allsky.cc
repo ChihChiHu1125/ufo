@@ -81,18 +81,61 @@ ObsRadianceRTTOVCPP::ObsRadianceRTTOVCPP(const ioda::ObsSpace & odb,
     }
   }
 
-  // IRClouds: RTTOV's built-in IR/VIS OPAC(liquid)/Baum(ice) scattering scheme
-  // (empty => clear-sky). Mutually exclusive with MWClouds (see rttovcpp_interface).
+  // IRClouds: RTTOV's built-in IR/VIS liquid (OPAC/CLW Deff) and ice (Baum/Baran, yaml
+  // IceScheme) scattering scheme (empty => clear-sky). Mutually exclusive with MWClouds (see
+  // rttovcpp_interface). The "Ice" content is the sum of IceCloudComponents.
   liquidCloudType_ = parameters.LiquidCloudType.value();
   useModelEffectiveRadius_ = parameters.UseModelEffectiveRadius.value();
   thermalSolver_ = parameters.ThermalSolver.value();
   overlapParam_ = parameters.OverlapParam.value();
+  iceConfig_.scheme = parameters.IceScheme.value();
+  iceConfig_.baranVersion = parameters.BaranIceVersion.value();
+  iceConfig_.components = parameters.IceCloudComponents.value();
   if (parameters.IRClouds.value() != boost::none) {
     irCloudSpecies_ = *parameters.IRClouds.value();
+    const bool hasIce = std::find(irCloudSpecies_.begin(), irCloudSpecies_.end(), "Ice") !=
+                        irCloudSpecies_.end();
+    if (hasIce) {
+      rttovcppValidateIceCloudConfig(iceConfig_);
+      std::string componentList = "[";
+      for (std::size_t i = 0; i < iceConfig_.components.size(); ++i) {
+        if (i > 0) componentList += ", ";
+        componentList += iceConfig_.components[i];
+      }
+      componentList += "]";
+      oops::Log::info() << "ObsRadianceRTTOVCPP: IR ice cloud scheme = " << iceConfig_.scheme
+                        << (iceConfig_.scheme == "baran" ? " (" + iceConfig_.baranVersion + ")"
+                                                         : std::string(""))
+                        << ", ice cloud content = sum of " << componentList << std::endl;
+      const bool hasSnowOrGraupel =
+          std::find(iceConfig_.components.begin(), iceConfig_.components.end(), "Snow") !=
+              iceConfig_.components.end() ||
+          std::find(iceConfig_.components.begin(), iceConfig_.components.end(), "Graupel") !=
+              iceConfig_.components.end();
+      if (iceConfig_.scheme == "baran" && useModelEffectiveRadius_) {
+        oops::Log::warning() << "ObsRadianceRTTOVCPP WARNING: IceScheme 'baran' does not use an "
+                             << "effective diameter, so UseModelEffectiveRadius is treated as "
+                             << "false for \"Ice\" (model re_ice is not used). \"Water\" still "
+                             << "uses the model effective radius (LiquidCloudType clwde)."
+                             << std::endl;
+      }
+      if (iceConfig_.scheme == "baum" && useModelEffectiveRadius_ && hasSnowOrGraupel) {
+        oops::Log::warning() << "ObsRadianceRTTOVCPP WARNING: IceScheme 'baum' with "
+                             << "UseModelEffectiveRadius true and IceCloudComponents "
+                             << componentList << ": the Baum ice effective diameter is "
+                             << "2 x model re_ice, which represents cloud ice only, not the "
+                             << "snow/graupel also summed into the ice cloud content. Consider "
+                             << "IceScheme 'baran' or UseModelEffectiveRadius false." << std::endl;
+      }
+    }
     for (const std::string & name : irCloudSpecies_) {
-      // validates the name and, for "Water", the LiquidCloudType too
-      varin_.push_back(rttovcppFindIRCloudSpec(name, liquidCloudType_).geovalsName);
-      if (useModelEffectiveRadius_) {
+      // validates the name and, for "Water", the LiquidCloudType too; for "Ice" requests every
+      // IceCloudComponents GeoVaLs (summed into the ice cloud content)
+      for (const std::string & inputName :
+           rttovcppIRCloudInputGeovalsNames(name, liquidCloudType_, iceConfig_)) {
+        varin_.push_back(inputName);
+      }
+      if (rttovcppIRCloudUsesModelDeff(name, useModelEffectiveRadius_, iceConfig_)) {
         // For "Water", RTTOV only actually varies with a supplied effective diameter when
         // LiquidCloudType is "clwde" -- the 5 discrete OPAC regimes are each tabulated at a
         // single fixed diameter, so UseModelEffectiveRadius would silently have no effect.
@@ -149,10 +192,10 @@ void ObsRadianceRTTOVCPP::simulateObs(const GeoVaLs & geovals, ioda::ObsVector &
   std::vector<bool>  skip_profile;
   ufo::rttovcpp_interface(geovals, odb_, aRttov_, CoefFileName, channels_,
                           nlevels, skip_profile, doO3_, mwCloudSpecies_, irCloudSpecies_,
-                          liquidCloudType_, useModelEffectiveRadius_,
+                          liquidCloudType_, useModelEffectiveRadius_, iceConfig_,
                           thermalSolver_, overlapParam_, hydrotablePath_);
   ufo::rttovcpp_setYdiag(geovals, aRttov_, d, channels_, nlevels,
-                         mwCloudSpecies_, irCloudSpecies_, liquidCloudType_);
+                         mwCloudSpecies_, irCloudSpecies_, liquidCloudType_, iceConfig_);
 
 // ------------------------------------------------------------------------
 // Obtain calculated brightness temperature for all profiles/channels

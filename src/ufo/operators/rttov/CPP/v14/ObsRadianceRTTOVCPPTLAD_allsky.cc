@@ -61,11 +61,19 @@ ObsRadianceRTTOVCPPTLAD::ObsRadianceRTTOVCPPTLAD(const ioda::ObsSpace & odb,
   trajUseModelEffectiveRadius_ = parameters.UseModelEffectiveRadius.value();
   trajThermalSolver_ = parameters.ThermalSolver.value();
   trajOverlapParam_ = parameters.OverlapParam.value();
+  trajIceConfig_.scheme = parameters.IceScheme.value();
+  trajIceConfig_.baranVersion = parameters.BaranIceVersion.value();
+  trajIceConfig_.components = parameters.IceCloudComponents.value();
   if (parameters.IRClouds.value() != boost::none) {
     trajIRCloudSpecies_ = *parameters.IRClouds.value();
+    // (IceScheme/UseModelEffectiveRadius warnings are issued once, by the nonlinear operator.)
+    if (std::find(trajIRCloudSpecies_.begin(), trajIRCloudSpecies_.end(), "Ice") !=
+        trajIRCloudSpecies_.end()) {
+      rttovcppValidateIceCloudConfig(trajIceConfig_);
+    }
     for (const std::string & name : trajIRCloudSpecies_) {
-      rttovcppFindIRCloudSpec(name, trajLiquidCloudType_);  // validate
-      if (trajUseModelEffectiveRadius_) {
+      rttovcppFindIRCloudSpec(name, trajLiquidCloudType_, trajIceConfig_.scheme);  // validate
+      if (rttovcppIRCloudUsesModelDeff(name, trajUseModelEffectiveRadius_, trajIceConfig_)) {
         // See matching check in ObsRadianceRTTOVCPP_allsky.cc: UseModelEffectiveRadius has no
         // effect on "Water" unless LiquidCloudType is "clwde".
         if (name == "Water" && trajLiquidCloudType_ != "clwde") {
@@ -131,7 +139,11 @@ ObsRadianceRTTOVCPPTLAD::ObsRadianceRTTOVCPPTLAD(const ioda::ObsSpace & odb,
       throw eckit::BadParameter("ObsRadianceRTTOVCPPTLAD: linear obs operator IRClouds '" +
                                  name + "' is not in the (trajectory) IRClouds list");
     }
-    varin_.push_back(rttovcppFindIRCloudSpec(name, trajLiquidCloudType_).geovalsName);
+    // "Ice" expands to every IceCloudComponents increment (e.g. qi, qs, qg)
+    for (const std::string & inputName :
+         rttovcppIRCloudInputGeovalsNames(name, trajLiquidCloudType_, trajIceConfig_)) {
+      varin_.push_back(inputName);
+    }
   }
 
   // get channels from observations
@@ -160,12 +172,40 @@ void ObsRadianceRTTOVCPPTLAD::setTrajectory(const GeoVaLs & geovals, ObsDiagnost
   ufo::rttovcpp_interface(geovals, obsspace(), aRttov_, CoefFileName, channels_,
                           nlevels, skip_profile, trajDoO3_, trajMwCloudSpecies_,
                           trajIRCloudSpecies_, trajLiquidCloudType_,
-                          trajUseModelEffectiveRadius_,
+                          trajUseModelEffectiveRadius_, trajIceConfig_,
                           trajThermalSolver_, trajOverlapParam_, hydrotablePath_);
   ufo::rttovcpp_setYdiag(geovals, aRttov_, d, channels_, nlevels,
-                         trajMwCloudSpecies_, trajIRCloudSpecies_, trajLiquidCloudType_);
+                         trajMwCloudSpecies_, trajIRCloudSpecies_, trajLiquidCloudType_,
+                         trajIceConfig_);
 
   oops::Log::trace() << "ObsRadianceRTTOVCPPTLAD::setTrajectory done" << std::endl;
+}
+
+// -----------------------------------------------------------------------------
+
+void ObsRadianceRTTOVCPPTLAD::activeLinearItems(
+    std::vector<rttov::itemIdType> & items,
+    std::vector<std::vector<std::string>> & geovalsNames) const {
+  items.clear();
+  geovalsNames.clear();
+  for (const std::string & name : linearAbsorbers_) {
+    const RttovCppItemSpec & spec = rttovcppFindSpec(name);
+    items.push_back(spec.item);
+    geovalsNames.push_back({spec.geovalsName});
+  }
+  for (const std::string & name : linearMWClouds_) {
+    const RttovCppItemSpec & spec = rttovcppFindSpec(name);
+    items.push_back(spec.item);
+    geovalsNames.push_back({spec.geovalsName});
+  }
+  for (const std::string & name : linearIRClouds_) {
+    // item: BAUM/BARAN for "Ice" (IceScheme), the LiquidCloudType item for "Water"
+    const RttovCppItemSpec spec =
+        rttovcppFindIRCloudSpec(name, trajLiquidCloudType_, trajIceConfig_.scheme);
+    items.push_back(spec.item);
+    geovalsNames.push_back(
+        rttovcppIRCloudInputGeovalsNames(name, trajLiquidCloudType_, trajIceConfig_));
+  }
 }
 
 // -----------------------------------------------------------------------------
@@ -184,37 +224,21 @@ void ObsRadianceRTTOVCPPTLAD::simulateObsTL(const GeoVaLs & dx, ioda::ObsVector 
       dT.push_back(tmpvar2d);  // push one level T into 3D T
   }
 
-  // Retrieve increments for every active Absorber/Cloud, keyed by RTTOV item id
+  // Retrieve increments for every active Absorber/Cloud, keyed by RTTOV item id. An item
+  // mapped to several GeoVaLs (IR "Ice" = sum of IceCloudComponents) gets the sum of their
+  // increments: d(ice) = d(qi) + d(qs) + d(qg), the TL of the summed ice cloud content.
   std::vector<rttov::itemIdType> items;
+  std::vector<std::vector<std::string>> itemGeovalsNames;
+  activeLinearItems(items, itemGeovalsNames);
   std::vector<std::vector<std::vector<double>>> dItems;  // [item][nlevels][nprofiles]
-  for (const std::string & name : linearAbsorbers_) {
-    const RttovCppItemSpec & spec = rttovcppFindSpec(name);
-    std::vector<std::vector<double>> dVar;
-    for (std::size_t i = 0; i < nlevels; ++i) {
-      dx.getAtLevel(tmpvar2d, oops::Variable{spec.geovalsName}, i);
-      dVar.push_back(tmpvar2d);
+  for (std::size_t j = 0; j < items.size(); ++j) {
+    std::vector<std::vector<double>> dVar(nlevels, std::vector<double>(nprofiles, 0.0));
+    for (const std::string & geovalsName : itemGeovalsNames[j]) {
+      for (std::size_t i = 0; i < nlevels; ++i) {
+        dx.getAtLevel(tmpvar2d, oops::Variable{geovalsName}, i);
+        for (std::size_t p = 0; p < nprofiles; ++p) dVar[i][p] += tmpvar2d[p];
+      }
     }
-    items.push_back(spec.item);
-    dItems.push_back(dVar);
-  }
-  for (const std::string & name : linearMWClouds_) {
-    const RttovCppItemSpec & spec = rttovcppFindSpec(name);
-    std::vector<std::vector<double>> dVar;
-    for (std::size_t i = 0; i < nlevels; ++i) {
-      dx.getAtLevel(tmpvar2d, oops::Variable{spec.geovalsName}, i);
-      dVar.push_back(tmpvar2d);
-    }
-    items.push_back(spec.item);
-    dItems.push_back(dVar);
-  }
-  for (const std::string & name : linearIRClouds_) {
-    const RttovCppItemSpec spec = rttovcppFindIRCloudSpec(name, trajLiquidCloudType_);
-    std::vector<std::vector<double>> dVar;
-    for (std::size_t i = 0; i < nlevels; ++i) {
-      dx.getAtLevel(tmpvar2d, oops::Variable{spec.geovalsName}, i);
-      dVar.push_back(tmpvar2d);
-    }
-    items.push_back(spec.item);
     dItems.push_back(dVar);
   }
 
@@ -259,43 +283,15 @@ void ObsRadianceRTTOVCPPTLAD::simulateObsTL(const GeoVaLs & dx, ioda::ObsVector 
       dT.push_back(tmpvar2d);
   }
 
-  // Accumulators for every active Absorber/Cloud, keyed by RTTOV item id
-  std::vector<std::string> geovalsNames;
+  // Accumulators for every active Absorber/Cloud, keyed by RTTOV item id. These start at zero
+  // and hold only this operator's adjoint contribution; it is added onto dx's current content
+  // at the end (other obs operators may contribute to the same Increment).
   std::vector<rttov::itemIdType> items;
-  std::vector<std::vector<std::vector<double>>> dItems;  // [item][nlevels][nprofiles]
-  for (const std::string & name : linearAbsorbers_) {
-    const RttovCppItemSpec & spec = rttovcppFindSpec(name);
-    geovalsNames.push_back(spec.geovalsName);
-    items.push_back(spec.item);
-    std::vector<std::vector<double>> dVar;
-    for (std::size_t i = 0; i < nlevels; ++i) {
-      dx.getAtLevel(tmpvar2d, oops::Variable{spec.geovalsName}, i);
-      dVar.push_back(tmpvar2d);
-    }
-    dItems.push_back(dVar);
-  }
-  for (const std::string & name : linearMWClouds_) {
-    const RttovCppItemSpec & spec = rttovcppFindSpec(name);
-    geovalsNames.push_back(spec.geovalsName);
-    items.push_back(spec.item);
-    std::vector<std::vector<double>> dVar;
-    for (std::size_t i = 0; i < nlevels; ++i) {
-      dx.getAtLevel(tmpvar2d, oops::Variable{spec.geovalsName}, i);
-      dVar.push_back(tmpvar2d);
-    }
-    dItems.push_back(dVar);
-  }
-  for (const std::string & name : linearIRClouds_) {
-    const RttovCppItemSpec spec = rttovcppFindIRCloudSpec(name, trajLiquidCloudType_);
-    geovalsNames.push_back(spec.geovalsName);
-    items.push_back(spec.item);
-    std::vector<std::vector<double>> dVar;
-    for (std::size_t i = 0; i < nlevels; ++i) {
-      dx.getAtLevel(tmpvar2d, oops::Variable{spec.geovalsName}, i);
-      dVar.push_back(tmpvar2d);
-    }
-    dItems.push_back(dVar);
-  }
+  std::vector<std::vector<std::string>> itemGeovalsNames;
+  activeLinearItems(items, itemGeovalsNames);
+  std::vector<std::vector<std::vector<double>>> dItems(
+      items.size(),
+      std::vector<std::vector<double>>(nlevels, std::vector<double>(nprofiles, 0.0)));
 
 //-------------------------------------------
   ASSERT(dx.nlocs() == dy.nlocs());
@@ -331,13 +327,19 @@ void ObsRadianceRTTOVCPPTLAD::simulateObsTL(const GeoVaLs & dx, ioda::ObsVector 
       dx.putAtLevel(tmpvar2d, oops::Variable{"air_temperature"}, l);  // put one level T
   }
 
-  // Put back increments for every active Absorber/Cloud
+  // Put back increments for every active Absorber/Cloud: add this operator's adjoint onto
+  // dx's current content. An item mapped to several GeoVaLs (IR "Ice" = sum of
+  // IceCloudComponents) passes the same adjoint to each of them -- the exact adjoint of the
+  // sum, i.e. the Jacobian wrt qi, qs and qg all equal the ice cloud Jacobian.
   for (size_t j = 0; j < items.size(); j++) {
-    for (std::size_t l = 0; l < nlevels; ++l) {
-        for (size_t p = 0; p < nprofiles; p++) {
-            tmpvar2d[p] = dItems[j][l][p];
-        }
-        dx.putAtLevel(tmpvar2d, oops::Variable{geovalsNames[j]}, l);
+    for (const std::string & geovalsName : itemGeovalsNames[j]) {
+      for (std::size_t l = 0; l < nlevels; ++l) {
+          dx.getAtLevel(tmpvar2d, oops::Variable{geovalsName}, l);
+          for (size_t p = 0; p < nprofiles; p++) {
+              tmpvar2d[p] += dItems[j][l][p];
+          }
+          dx.putAtLevel(tmpvar2d, oops::Variable{geovalsName}, l);
+      }
     }
   }
 
