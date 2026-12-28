@@ -12,7 +12,9 @@
 #include <algorithm>
 #include <fstream>
 #include <iomanip>
+#include <map>
 #include <set>
+#include <string>
 
 #include "eckit/config/Configuration.h"
 
@@ -399,19 +401,28 @@ void ObsBias::computeQcBias(ioda::ObsSpace & odb, const GeoVaLs & geovals,
   qcBias_ = ioda::ObsDataVector<int>(odb, vars_);
   qcBias_.zero();
 
+  // Entries sharing a filter name (e.g. with different 'channels') are merged before saving:
+  // saving each one separately would leave only the last one in QcBias_<name>.
+  std::map<std::string, ioda::ObsDataVector<int>> flagsPerName;
+
   for (const auto & filter : qcBiasFilters_) {
     ioda::ObsDataVector<int> flag(odb, vars_);
     flag.zero();
     filter->compute(odb, geovals, ydiags, hofx, flag);
-    flag.save("QcBias_" + filter->name());
+    ioda::ObsDataVector<int> & merged = flagsPerName.emplace(filter->name(), flag).first->second;
 
     for (std::size_t jv = 0; jv < vars_.size(); ++jv) {
       for (std::size_t jl = 0; jl < odb.nlocs(); ++jl) {
-        if (flag[jv][jl] != 0) qcBias_[jv][jl] = flag[jv][jl];   // OR
+        if (flag[jv][jl] != 0) {                                  // OR
+          merged[jv][jl] = flag[jv][jl];
+          qcBias_[jv][jl] = flag[jv][jl];
+        }
       }
     }
     qcBiasPerFilter_.push_back(flag);
   }
+
+  for (const auto & item : flagsPerName) item.second.save("QcBias_" + item.first);
   qcBias_.save("QcBias");
 }
 
