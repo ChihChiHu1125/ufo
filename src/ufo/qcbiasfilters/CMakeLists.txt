@@ -3,6 +3,8 @@ set ( qcbiasfilter_files
   QcBiasFilterBase.cc
   CloudDiffFilter.h
   CloudDiffFilter.cc
+  ClearSkyFilter.h
+  ClearSkyFilter.cc
 )
 
 PREPEND( _p_qcbiasfilter_files     "qcbiasfilters"            ${qcbiasfilter_files} )
