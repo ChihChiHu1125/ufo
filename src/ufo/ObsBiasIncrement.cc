@@ -37,9 +37,10 @@ ObsBiasIncrement::ObsBiasIncrement(const ioda::ObsSpace & odb, const eckit::Conf
   // Predictor factory
   for (const PredictorParametersWrapper &wrapper :
        params.variationalBC.value().predictors.value()) {
-    std::unique_ptr<PredictorBase> predictor(PredictorFactory::create(wrapper.predictorParameters,
-                                                                      vars_));
-    prednames_.push_back(predictor->name());
+    for (const auto & predictor :
+         PredictorFactory::createAll(wrapper.predictorParameters, vars_)) {
+      prednames_.push_back(predictor->name());
+    }
   }
 
   nrecs_ = (byRecord_ && odb.obs_group_vars().size() > 0) ? odb.nrecs() : 1;

@@ -21,6 +21,7 @@
 #include "ioda/Engines/HH.h"
 #include "ioda/Layout.h"
 #include "ioda/ObsGroup.h"
+#include "ioda/ObsDataVector.h"
 #include "ioda/ObsSpace.h"
 #include "ioda/ObsVector.h"
 
@@ -56,9 +57,9 @@ ObsBiasCovariance::ObsBiasCovariance(ioda::ObsSpace & odb, const eckit::Configur
   // Predictor factory
   for (const PredictorParametersWrapper &wrapper :
        params.variationalBC.value().predictors.value()) {
-    std::shared_ptr<PredictorBase> pred(PredictorFactory::create(wrapper.predictorParameters,
-                                                                 vars_));
-    prednames_.push_back(pred->name());
+    for (const auto & pred : PredictorFactory::createAll(wrapper.predictorParameters, vars_)) {
+      prednames_.push_back(pred->name());
+    }
   }
   nrecs_ = (byRecord_ && odb.obs_group_vars().size() > 0) ? odb.nrecs() : 1;
   if (byRecord_ && odb.obs_group_vars().size() == 0) {
@@ -427,11 +428,19 @@ void ObsBiasCovariance::linearize(const ObsBias & bias, const eckit::Configurati
     std::vector<int> qc_flags(odb_.nlocs(), 999);
     // get all global records for bias correction by record
     const std::vector<size_t> recnums = odb_.recidx_all_recnums();
+    // VarBC dropout: observations excluded by the "qc bias filters" do not update the bias
+    // coefficients, so they must count neither as observations nor in the Hessian. The flags
+    // were set by the H(x) of this outer loop (ObsBias::computeQcBias).
+    const bool useQcBias = bias.hasQcBiasFilters();
+    const ioda::ObsDataVector<int> & qcBias = bias.qcBias();
+    if (useQcBias) {
+      ASSERT(qcBias.nvars() == vars_.size() && qcBias.nlocs() == odb_.nlocs());
+    }
     for (std::size_t jvar = 0; jvar < vars.size(); ++jvar) {
       if (odb_.has(qc_group_name, vars[jvar])) {
         odb_.get_db(qc_group_name, vars[jvar], qc_flags);
         for (std::size_t jloc = 0; jloc < qc_flags.size(); ++jloc)
-          if (qc_flags[jloc] == 0) {
+          if (qc_flags[jloc] == 0 && !(useQcBias && qcBias[jvar][jloc] != 0)) {
             size_t jrec = 0;
             if (nrecs_ > 1) {
               std::size_t jrec_global = odb_.recnum()[jloc];
@@ -493,6 +502,8 @@ void ObsBiasCovariance::linearize(const ObsBias & bias, const eckit::Configurati
         for (size_t jloc = 0; jloc < predx.nlocs(); ++jloc) {
           // Skip locations where this predictor is missing
           if (predx[jloc * vars_.size() + jvar] == missing) continue;
+          // Skip observations dropped from the bias coefficient update
+          if (useQcBias && qcBias[jvar][jloc] != 0) continue;
           size_t jrec = 0;
           if (nrecs_ > 1) {
             std::size_t jrec_global = odb_.recnum()[jloc];

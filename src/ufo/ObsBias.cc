@@ -150,13 +150,11 @@ ObsBias::ObsBias(ioda::ObsSpace & odb, const eckit::Configuration & config)
   // Predictor factory
   for (const PredictorParametersWrapper &wrapper :
        params.staticBC.value().predictors.value()) {
-    initPredictor(wrapper);
-    ++numStaticPredictors_;
+    numStaticPredictors_ += initPredictor(wrapper);
   }
   for (const PredictorParametersWrapper &wrapper :
        params.variationalBC.value().predictors.value()) {
-    initPredictor(wrapper);
-    ++numVariablePredictors_;
+    numVariablePredictors_ += initPredictor(wrapper);
   }
 
   nrecs_ = (byRecord_ && odb.obs_group_vars().size() > 0) ? odb.nrecs() : 1;
@@ -681,25 +679,30 @@ void ObsBias::print(std::ostream & os) const {
 
 // -----------------------------------------------------------------------------
 
-void ObsBias::initPredictor(const PredictorParametersWrapper &params) {
-  std::shared_ptr<PredictorBase> pred(PredictorFactory::create(params.predictorParameters, vars_));
-  predictors_.push_back(pred);
-  prednames_.push_back(pred->name());
-  geovars_ += pred->requiredGeovars();
-  hdiags_ += pred->requiredHdiagnostics();
+std::size_t ObsBias::initPredictor(const PredictorParametersWrapper &params) {
+  std::vector<std::unique_ptr<PredictorBase>> preds =
+      PredictorFactory::createAll(params.predictorParameters, vars_);
+  for (std::unique_ptr<PredictorBase> & created : preds) {
+    std::shared_ptr<PredictorBase> pred(std::move(created));
+    predictors_.push_back(pred);
+    prednames_.push_back(pred->name());
+    geovars_ += pred->requiredGeovars();
+    hdiags_ += pred->requiredHdiagnostics();
 
-  // Reserve the space for ObsBiasTerm for predictor
-  if (vars_.channels().size() > 0) {
-    // At present we can label predictors with either the channel number or the variable
-    // name, but not both. So make sure there's only one multi-channel variable.
-    ASSERT(vars_.size() == vars_.channels().size());
-    for (auto & job : vars_.channels()) {
-      hdiags_ += oops::ObsVariables({prednames_.back() + "_" + std::to_string(job)});
+    // Reserve the space for ObsBiasTerm for predictor
+    if (vars_.channels().size() > 0) {
+      // At present we can label predictors with either the channel number or the variable
+      // name, but not both. So make sure there's only one multi-channel variable.
+      ASSERT(vars_.size() == vars_.channels().size());
+      for (auto & job : vars_.channels()) {
+        hdiags_ += oops::ObsVariables({prednames_.back() + "_" + std::to_string(job)});
+      }
+    } else {
+      for (const std::string & variable : vars_.variables())
+        hdiags_ += oops::ObsVariables({prednames_.back() + "_" + variable});
     }
-  } else {
-    for (const std::string & variable : vars_.variables())
-      hdiags_ += oops::ObsVariables({prednames_.back() + "_" + variable});
   }
+  return preds.size();
 }
 
 // -----------------------------------------------------------------------------

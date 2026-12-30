@@ -81,6 +81,8 @@ class ObsBias : public util::Printable,
 
   // QC bias flags
   const ioda::ObsDataVector<int> & qcBias() const {return qcBias_;}
+  /// true if any "qc bias filters" are configured; qcBias() is only meaningful then
+  bool hasQcBiasFilters() const {return !qcBiasFilters_.empty();}
   void computeQcBias(ioda::ObsSpace &, const GeoVaLs &,
                      const ObsDiagnostics &, const ioda::ObsVector & hofx) const;
 
@@ -134,7 +136,8 @@ class ObsBias : public util::Printable,
              + jvar * numVariablePredictors_ + jpred;
   }
 
-  void initPredictor(const PredictorParametersWrapper &params);
+  /// returns the number of predictors added for this YAML entry
+  std::size_t initPredictor(const PredictorParametersWrapper &params);
   void initQcBiasFilter(const QcBiasFilterParametersWrapper &);
 
 

@@ -73,6 +73,15 @@ class PredictorBase : private boost::noncopyable {
                        const ObsBias &,
                        ioda::ObsVector &) const = 0;
 
+  /// \brief Number of predictors described by one entry of the YAML "predictors" list.
+  ///
+  /// Almost always 1. A predictor made of several basis functions (e.g. "tent") returns their
+  /// number; PredictorFactory::createAll() then creates one instance per element.
+  virtual std::size_t numberOfElements() const {return 1;}
+
+  /// select which of the numberOfElements() predictors this instance computes (0-based)
+  virtual void setElement(std::size_t) {}
+
   /// geovars names required to compute the predictor
   const oops::Variables & requiredGeovars() const {return geovars_;}
 
@@ -106,6 +115,11 @@ class PredictorFactory {
   /// associated with that predictor type, otherwise an exception will be thrown.
   static std::unique_ptr<PredictorBase> create(const PredictorParametersBase &parameters,
                                                const oops::ObsVariables &vars);
+
+  /// \brief Create all predictors described by \p parameters: a single one in most cases,
+  /// numberOfElements() of them for a predictor made of several basis functions.
+  static std::vector<std::unique_ptr<PredictorBase>> createAll(
+      const PredictorParametersBase &parameters, const oops::ObsVariables &vars);
 
   /// \brief Create and return an instance of the subclass of PredictorParametersBase
   /// storing parameters of predictors of the specified type.

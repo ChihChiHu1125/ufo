@@ -34,6 +34,9 @@ set ( predictor_files
   SineOfLatitude.cc
   SymmCldImpactPred.h
   SymmCldImpactPred.cc
+  Tent.h
+  Tent.cc
+  TentBasis.h
   Thickness.h
   Thickness.cc
   ObsMetaDataPredictor.h

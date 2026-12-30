@@ -54,6 +54,21 @@ std::unique_ptr<PredictorBase> PredictorFactory::create(const PredictorParameter
 
 // -----------------------------------------------------------------------------
 
+std::vector<std::unique_ptr<PredictorBase>> PredictorFactory::createAll(
+    const PredictorParametersBase & parameters, const oops::ObsVariables & vars) {
+  std::vector<std::unique_ptr<PredictorBase>> predictors;
+  predictors.push_back(create(parameters, vars));
+  const std::size_t number = predictors.front()->numberOfElements();
+  predictors.front()->setElement(0);
+  for (std::size_t j = 1; j < number; ++j) {
+    predictors.push_back(create(parameters, vars));
+    predictors.back()->setElement(j);
+  }
+  return predictors;
+}
+
+// -----------------------------------------------------------------------------
+
 std::unique_ptr<PredictorParametersBase> PredictorFactory::createParameters(
     const std::string &name) {
   typename std::map<std::string, PredictorFactory*>::iterator it =
