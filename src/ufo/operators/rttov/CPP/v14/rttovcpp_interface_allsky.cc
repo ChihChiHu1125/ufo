@@ -818,6 +818,7 @@ void rttovcpp_interface(const GeoVaLs & geovals, const ioda::ObsSpace & odb_,
       "brightness_temperature_jacobian_surface_emissivity",
       "brightness_temperature_jacobian_skin_temperature_at_surface",
       "brightness_temperature_assuming_clear_sky",
+      "brightness_temperature",   // all-sky BT without bias correction, used by bias predictors
     };
     // default 3d variables
     std::vector<std::string> ydiag_varnames_3d{
@@ -874,7 +875,10 @@ void rttovcpp_interface(const GeoVaLs & geovals, const ioda::ObsSpace & odb_,
         if (is2d) {
           std::vector<double> prof_1(1, 0.0);
           for (size_t p = 0; p < nprofiles; p++) {
-            if (varname.find("brightness_temperature_assuming_clear_sky") != std::string::npos) {
+            if (varname == "brightness_temperature") {
+              res = aRttov_.getBtRefl(p);   // the same values simulateObs puts into H(x)
+            } else if (varname.find("brightness_temperature_assuming_clear_sky") !=
+                       std::string::npos) {
               res = aRttov_.getBtClear(p);
             } else if (varname.find("brightness_temperature_jacobian_surface_emissivity") !=
                        std::string::npos) {
